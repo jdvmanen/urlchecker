@@ -18,6 +18,10 @@ namespace UrlChecker
 {
     internal static class Program
     {
+        public const int DefaultWhitelistProgressDurationMs = 1500;
+        public const int MinWhitelistProgressDurationMs = 100;
+        public const int MaxWhitelistProgressDurationMs = 60000;
+
         private static readonly HashSet<string> KnownShorteners = new(StringComparer.OrdinalIgnoreCase)
         {
             "bit.ly", "tinyurl.com", "t.co", "is.gd", "buff.ly", "ow.ly",
@@ -102,6 +106,28 @@ namespace UrlChecker
                 return key?.GetValue(keyName) as string ?? "";
             }
             catch { return ""; }
+        }
+
+        public static int GetWhitelistProgressDurationMs()
+        {
+            if (!int.TryParse(GetConfigValue("WhitelistProgressDurationMs"), out int durationMs))
+            {
+                return DefaultWhitelistProgressDurationMs;
+            }
+
+            return Math.Clamp(durationMs, MinWhitelistProgressDurationMs, MaxWhitelistProgressDurationMs);
+        }
+
+        public static void SaveWhitelistProgressDurationMs(int durationMs)
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(@"Software\UrlChecker\Config");
+                key?.SetValue(
+                    "WhitelistProgressDurationMs",
+                    Math.Clamp(durationMs, MinWhitelistProgressDurationMs, MaxWhitelistProgressDurationMs).ToString());
+            }
+            catch { }
         }
 
         private static string UnwrapSecurityUrl(string inputUrl, out bool unwrapped)
@@ -346,14 +372,15 @@ namespace UrlChecker
     {
         private readonly string _rawUrl;
         private readonly System.Windows.Forms.Timer _timer = new();
+        private readonly Stopwatch _stopwatch = new();
         private readonly ProgressBar _progressBar;
-        private int _elapsedMs = 0;
-        private const int TotalDurationMs = 1500;
+        private readonly int _totalDurationMs;
         private const int StepIntervalMs = 30;
 
         public WhitelistNoticeForm(string rawUrl, string domain)
         {
             _rawUrl = rawUrl;
+            _totalDurationMs = Program.GetWhitelistProgressDurationMs();
             _timer.Interval = StepIntervalMs;
 
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -427,7 +454,7 @@ namespace UrlChecker
                 Dock = DockStyle.Fill,
                 Height = 16,
                 Minimum = 0,
-                Maximum = TotalDurationMs,
+                Maximum = _totalDurationMs,
                 Value = 0,
                 Margin = new Padding(0, 0, 0, 18)
             };
@@ -491,23 +518,29 @@ namespace UrlChecker
 
             _timer.Tick += (s, e) =>
             {
-                _elapsedMs += StepIntervalMs;
-                if (_elapsedMs >= TotalDurationMs)
+                int elapsedMs = (int)Math.Min(_stopwatch.ElapsedMilliseconds, _totalDurationMs);
+                if (elapsedMs >= _totalDurationMs)
                 {
                     _timer.Stop();
                     LaunchAndClose();
                 }
                 else
                 {
-                    _progressBar.Value = Math.Min(_elapsedMs, TotalDurationMs);
+                    _progressBar.Value = elapsedMs;
                 }
             };
 
-            Shown += (s, e) => _timer.Start();
+            Shown += (s, e) =>
+            {
+                _stopwatch.Start();
+                _timer.Start();
+            };
         }
 
         private void LaunchAndClose()
         {
+            _timer.Stop();
+            _stopwatch.Stop();
             BrowserLauncher.OpenUrl(_rawUrl);
             Close();
         }
@@ -1182,10 +1215,11 @@ namespace UrlChecker
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 5,
                 Padding = new Padding(24)
             };
             mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1307,6 +1341,67 @@ namespace UrlChecker
 
             pnlApiKey.Controls.AddRange(new Control[] { lblApiKey, _txtApiKey, btnSaveKey });
 
+            var pnlWhitelistProgress = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                WrapContents = false,
+                Margin = new Padding(0, 0, 0, 14)
+            };
+
+            var lblWhitelistProgress = new Label
+            {
+                Text = "Wachttijd whitelist-progressbar:",
+                Font = new Font("Segoe UI Semibold", 9.5F),
+                AutoSize = true,
+                Anchor = AnchorStyles.Left | AnchorStyles.None,
+                Margin = new Padding(0, 0, 10, 0)
+            };
+
+            var numWhitelistProgressSeconds = new NumericUpDown
+            {
+                Width = 90,
+                DecimalPlaces = 1,
+                Minimum = Program.MinWhitelistProgressDurationMs / 1000m,
+                Maximum = Program.MaxWhitelistProgressDurationMs / 1000m,
+                Increment = 0.1m,
+                Value = Program.GetWhitelistProgressDurationMs() / 1000m,
+                Font = new Font("Segoe UI", 9.5F),
+                TextAlign = HorizontalAlignment.Right
+            };
+
+            var lblSeconds = new Label
+            {
+                Text = "seconden",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left | AnchorStyles.None,
+                Margin = new Padding(6, 0, 0, 0)
+            };
+
+            var btnSaveWhitelistProgress = new Button
+            {
+                Text = "Tijd opslaan",
+                AutoSize = true,
+                Height = 30,
+                BackColor = Color.White,
+                Font = new Font("Segoe UI", 9F),
+                Padding = new Padding(8, 0, 8, 0),
+                Margin = new Padding(10, 0, 0, 0)
+            };
+            btnSaveWhitelistProgress.Click += (s, e) =>
+            {
+                Program.SaveWhitelistProgressDurationMs((int)(numWhitelistProgressSeconds.Value * 1000m));
+                btnSaveWhitelistProgress.Text = "✓ Opgeslagen";
+            };
+
+            pnlWhitelistProgress.Controls.AddRange(new Control[]
+            {
+                lblWhitelistProgress,
+                numWhitelistProgressSeconds,
+                lblSeconds,
+                btnSaveWhitelistProgress
+            });
+
             var btnClose = new Button
             {
                 Text = "Sluiten",
@@ -1322,7 +1417,8 @@ namespace UrlChecker
             mainLayout.Controls.Add(_tabs, 0, 0);
             mainLayout.Controls.Add(pnlAdd, 0, 1);
             mainLayout.Controls.Add(pnlApiKey, 0, 2);
-            mainLayout.Controls.Add(btnClose, 0, 3);
+            mainLayout.Controls.Add(pnlWhitelistProgress, 0, 3);
+            mainLayout.Controls.Add(btnClose, 0, 4);
 
             Controls.Add(mainLayout);
         }
